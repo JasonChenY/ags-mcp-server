@@ -5,9 +5,12 @@ Remote, multi-user browser MCP server for **Tencent Cloud AgentSandbox (AGS)**.
 It is a thin, standalone service that wraps Playwright's built-in MCP implementation
 (shipped inside `playwright-core` as `coreBundle.tools.createConnection`) and adds:
 
-- **OAuth2 Resource Server** auth over HTTP(S) — validates a Keycloak-issued `Bearer` token,
-  either by **token introspection** (RFC 7662, confidential client) or local **JWKS** signature
-  verification. Serves RFC 9728 protected-resource metadata and a 401 challenge.
+- **Two auth modes** over HTTP(S) — `AGS_MCP_AUTH_MODE=oauth2` (default): this server acts as an
+  OAuth2 Resource Server, validating a Keycloak-issued `Bearer` token by **token introspection**
+  (RFC 7662, confidential client) or local **JWKS** signature verification, and serving RFC 9728
+  protected-resource metadata plus a 401 challenge. `AGS_MCP_AUTH_MODE=gateway`: an upstream
+  gateway validates the token and asserts the caller identity via trusted headers, while this
+  server keeps per-user sandbox isolation.
 - **Per-user AgentSandbox backend** — each authenticated user (`sub`) gets an isolated E2B/AGS
   browser sandbox, injected into Playwright MCP via the `createConnection(config, contextGetter)`
   hook (CDP over HTTPS with an `X-Access-Token` header).
@@ -108,27 +111,40 @@ npm run build        # tsc -> lib/
 node lib/cli.js      # configured entirely via env (see below)
 ```
 
-On startup the server logs the active auth mode and Playwright capabilities, e.g.:
+On startup the server logs the active auth mode, the resource-metadata URL, and Playwright
+capabilities, e.g.:
 
 ```
 Auth: confidential-client introspection  client_id=ags-mcp-server  issuer=https://keycloak.eit217.cn/realms/eit217
+Resource metadata: http://172.16.137.128:18080/.well-known/oauth-protected-resource
+Resource identifier: http://172.16.137.128:18080/mcp-servers/ags-mcp-server
 Playwright caps: vision, pdf
 AGS remote MCP server listening on https://0.0.0.0:8443/mcp
 ```
 
+Set `DEBUG=ags:mcp` to see each request's method/URL/peer and its headers — the usual starting
+point when a client can't fetch the metadata document and so never reaches the login page.
+Credential headers (`authorization`, `cookie`, `x-api-key`, …) are logged as `<redacted N chars>`,
+never verbatim.
+
+```
+ags:mcp request: POST /mcp from 10.0.0.5
+ags:mcp request headers: host=gw.example.com  authorization=<redacted 812 chars>  x-forwarded-proto=https  x-forwarded-host=gw.example.com
+```
+
 ## Configuration (environment variables)
+
+**Mode** — `oauth2` (default) or `gateway`. An unrecognised value fails at startup. In `oauth2`
+mode, auth is enabled only when both `AGS_MCP_OIDC_ISSUER` and `AGS_MCP_RESOURCE_URL` are set;
+otherwise the server runs open (local/dev, every caller shares one sandbox).
+
+**Both modes:**
 
 | Env | Purpose |
 |-----|---------|
+| `AGS_MCP_AUTH_MODE` | `oauth2` (default) or `gateway` |
 | `E2B_API_KEY`, `E2B_DOMAIN` | AGS sandbox platform credentials (e.g. `ap-shanghai.tencentags.com`) |
 | `AGS_MCP_HOST` / `AGS_MCP_PORT` | bind host/port (default `0.0.0.0` / `8931`) |
-| `AGS_MCP_OIDC_ISSUER` | Keycloak issuer, e.g. `https://keycloak.eit217.cn/realms/eit217` |
-| `AGS_MCP_RESOURCE_URL` | canonical resource URL advertised in metadata |
-| `AGS_MCP_CLIENT_ID` | confidential-client id for token introspection (e.g. `ags-mcp-server`) |
-| `AGS_MCP_CLIENT_SECRET` | secret paired with `AGS_MCP_CLIENT_ID`; enables introspection when both are set |
-| `AGS_MCP_AUDIENCE` | expected token `aud` (Keycloak audience mapper value, e.g. `ags-mcp-server`) |
-| `AGS_MCP_ALLOWED_AZP` | optional comma-separated `azp` (client_id) allowlist |
-| `AGS_MCP_JWKS_URI` | override JWKS URL for local verification (defaults to `${issuer}/protocol/openid-connect/certs`) |
 | `AGS_MCP_TLS_CERT` / `AGS_MCP_TLS_KEY` | optional in-process HTTPS (else terminate TLS at a reverse proxy) |
 | `AGS_MCP_DATABASE_URL` | optional PostgreSQL connection for the user→sandbox mapping |
 | `AGS_MCP_SANDBOX_TEMPLATE` | sandbox template (default `browser-v1`) |
@@ -136,10 +152,32 @@ AGS remote MCP server listening on https://0.0.0.0:8443/mcp
 | `EXPORT_PLAYWRIGHT_TOOLS` | when `false`, hide Playwright's `browser_*` tools (serve only `sandbox_*`; default `true`) |
 | `PLAYWRIGHT_MCP_CAPS` | comma-separated extra Playwright MCP capabilities, e.g. `vision,pdf,devtools` (same values as playwright-mcp's `--caps`) |
 
-Auth is enabled only when both `AGS_MCP_OIDC_ISSUER` and `AGS_MCP_RESOURCE_URL` are set;
-otherwise the server runs open (local/dev).
+**`oauth2` mode only:**
+
+| Env | Purpose |
+|-----|---------|
+| `AGS_MCP_OIDC_ISSUER` | Keycloak issuer, e.g. `https://keycloak.eit217.cn/realms/eit217` |
+| `AGS_MCP_RESOURCE_URL` | canonical resource URL advertised in metadata — must be the URL **the client** uses |
+| `AGS_MCP_AUDIENCE` | **required** — expected token `aud` (Keycloak audience mapper value, e.g. `ags-mcp-server`) |
+| `AGS_MCP_CLIENT_ID` | confidential-client id for token introspection (e.g. `ags-mcp-server`) |
+| `AGS_MCP_CLIENT_SECRET` | secret paired with `AGS_MCP_CLIENT_ID`; enables introspection when both are set |
+| `AGS_MCP_ALLOWED_AZP` | optional comma-separated `azp` (client_id) allowlist |
+| `AGS_MCP_JWKS_URI` | override JWKS URL for local verification (defaults to `${issuer}/protocol/openid-connect/certs`) |
+
+**`gateway` mode only:**
+
+| Env | Purpose |
+|-----|---------|
+| `AGS_MCP_GATEWAY_TRUSTED_PROXIES` | **required** — comma-separated addresses/CIDRs the gateway may connect from |
+| `AGS_MCP_GATEWAY_USER_ID_HEADER` | header carrying the stable user id (the gateway's `sub`); default `x-auth-user-id` |
+| `AGS_MCP_GATEWAY_USERNAME_HEADER` | header carrying the display name; default `x-auth-username` |
 
 ## Authentication
+
+`AGS_MCP_AUTH_MODE` selects how caller identity is established. Either way the resulting `userId`
+is the sandbox tenancy key, so identity must be trustworthy in both modes.
+
+### `oauth2` (default) — this server validates the token
 
 The server is an OAuth2 **Resource Server**. It validates the `Bearer` access token on every
 request and derives the caller identity from `sub` (used to isolate the per-user sandbox).
@@ -154,10 +192,45 @@ Two verification modes, chosen automatically:
   validates the JWT signature against the issuer's JWKS. No network call per request, but
   revocation only takes effect at key-rotation cadence.
 
-Both modes additionally enforce `iss`, `aud` (`AGS_MCP_AUDIENCE`, defaults to the resource URL),
-and, if configured, the `azp` allowlist (`AGS_MCP_ALLOWED_AZP`).
+Both modes additionally enforce `iss`, `aud` (`AGS_MCP_AUDIENCE`, **required** — it is not
+defaulted to the resource URL, see below), and, if configured, the `azp` allowlist
+(`AGS_MCP_ALLOWED_AZP`).
 
-### Keycloak: two clients
+`AGS_MCP_AUDIENCE` is required in `oauth2` mode; startup fails without it. A resource URL and an
+audience identifier are different things: your Keycloak audience mapper sets `aud` to a client id
+(e.g. `ags-mcp-server`), while `AGS_MCP_RESOURCE_URL` is a URL. Defaulting the former to the
+latter made every token fail validation with no hint as to why, so the fallback is gone — set it
+explicitly to the value the mapper emits.
+
+The 401 challenge's `resource_metadata` URL and the advertised `resource` are both derived from
+`AGS_MCP_RESOURCE_URL` — never from `Host` / `X-Forwarded-*`, which are caller-controlled and
+would let a forged header point clients at an attacker-chosen metadata document, and thus an
+attacker-run authorization server. It must be an absolute URL (a malformed value fails at startup).
+
+#### Behind a reverse proxy
+
+**`AGS_MCP_RESOURCE_URL` must be the URL the client actually uses to reach this server**, including
+any mount path the gateway puts in front of it — not the address the server listens on, and not
+the backend's own idea of its path. The MCP SDK rejects metadata whose `resource` isn't compatible
+with the URL the client requested: `checkResourceAllowed` requires an **identical origin** (scheme,
+host, port) *and* that the requested path starts with the advertised path on a `/` boundary.
+
+So for a gateway mounting this server at `http://172.16.137.128:18080/mcp-servers/ags-mcp-server`
+and rewriting to `/mcp`:
+
+```bash
+-e AGS_MCP_RESOURCE_URL=http://172.16.137.128:18080/mcp-servers/ags-mcp-server
+```
+
+Advertising `http://172.16.137.128:18080/mcp` fails even though the origin is right — the path
+isn't a prefix of what the client requested. Forwarded headers are ignored, so this one value is
+the whole story; if the gateway's public URL changes, change it here.
+
+The gateway must also forward `/.well-known/oauth-protected-resource` at the public origin (the
+challenge points at `<origin>/.well-known/oauth-protected-resource`) — that's the document a
+client fetches to discover `authorization_servers`.
+
+#### Keycloak: two clients
 
 The confidential client used by the server must be **separate** from the public client used by
 end-user MCP clients — never share a confidential secret with software running on user devices.
@@ -178,6 +251,90 @@ carry `aud: ags-mcp-server` (matches `AGS_MCP_AUDIENCE` and authorizes introspec
 > Keycloak allows a client to introspect a token when the token's `aud` includes that client's id.
 > The audience mapper above is what makes introspection succeed — no admin/`realm-management`
 > roles are needed on the server client.
+
+#### Run it (oauth2)
+
+```bash
+docker run -d --name ags-mcp-server --restart unless-stopped \
+  -p 8443:8443 \
+  -e E2B_API_KEY=<e2b-api-key> \
+  -e E2B_DOMAIN=ap-shanghai.tencentags.com \
+  -e AGS_MCP_AUTH_MODE=oauth2 \
+  -e AGS_MCP_OIDC_ISSUER=https://keycloak.eit217.cn/realms/eit217 \
+  -e AGS_MCP_RESOURCE_URL=https://ags-mcp-server.eit217.cn:8443/mcp \
+  -e AGS_MCP_AUDIENCE=ags-mcp-server \
+  -e AGS_MCP_CLIENT_ID=ags-mcp-server \
+  -e AGS_MCP_CLIENT_SECRET=<keycloak-client-secret> \
+  -e AGS_MCP_DATABASE_URL=postgresql://<user>:<password>@<host>:5432/agsmcp \
+  -e AGS_MCP_HOST=0.0.0.0 \
+  -e AGS_MCP_PORT=8443 \
+  -e AGS_MCP_TLS_CERT=/certs/fullchain.pem \
+  -e AGS_MCP_TLS_KEY=/certs/privkey.pem \
+  -e AGS_MCP_SANDBOX_TEMPLATE=<sandbox-template> \
+  -e AGS_MCP_SANDBOX_TIMEOUT_MS=300000 \
+  -e EXPORT_PLAYWRIGHT_TOOLS=true \
+  -e PLAYWRIGHT_MCP_CAPS=vision,pdf \
+  -v /path/to/certs:/certs:ro \
+  <registry>/ags-remote-mcp:<tag>
+```
+
+`AGS_MCP_RESOURCE_URL` above is the URL the client uses. Behind a gateway, set it to the
+gateway's public URL including any mount path (see above). Omit `AGS_MCP_TLS_CERT` /
+`AGS_MCP_TLS_KEY` when TLS terminates at the gateway, and drop `AGS_MCP_CLIENT_ID` /
+`AGS_MCP_CLIENT_SECRET` to fall back to local JWKS verification.
+
+### `gateway` — an upstream gateway validates the token
+
+Set `AGS_MCP_AUTH_MODE=gateway` when a gateway in front of this server owns the whole OAuth2 flow:
+it issues the 401 challenge, serves the RFC 9728 protected-resource metadata, validates the token
+(signature, `iss`, `aud`, `exp`, `azp`, revocation), and only then forwards the request here.
+This server no longer validates any token — it reads the identity the gateway asserts, from
+`AGS_MCP_GATEWAY_USER_ID_HEADER` (default `x-auth-user-id`, required) and
+`AGS_MCP_GATEWAY_USERNAME_HEADER` (default `x-auth-username`, optional).
+
+**`AGS_MCP_GATEWAY_TRUSTED_PROXIES` is mandatory**, or the server refuses to start. The identity
+headers are only as trustworthy as the channel they arrive on, and any client can set them — with
+no allowlist, any caller could claim any identity and thus any other user's sandbox. Source address
+is the only trust anchor, so **this server must not be reachable from outside the listed
+addresses**: anything that can open a TCP connection from an allowlisted address can assert any
+identity.
+
+The gateway must **overwrite (not append) these headers** on every forwarded request, so a client's
+own `X-Auth-User-Id` can never survive. The server then:
+
+- rejects (403) any request from outside the allowlist or lacking a valid identity — it never falls
+  back to a shared anonymous sandbox, and the 403 body carries no reason (detail goes to `DEBUG=ags:mcp`);
+- rejects (403) a request whose `mcp-session-id` belongs to a different user, so a session can't be
+  driven across identities;
+- does **not** serve `/.well-known/oauth-protected-resource` or emit `WWW-Authenticate` — the
+  gateway owns both;
+- exposes unauthenticated `GET /healthz` for upstream health checks.
+
+`userId` is constrained to `[A-Za-z0-9._:@+-]{1,128}`; the username is stripped of control
+characters and capped at 256 chars.
+
+#### Run it (gateway)
+
+```bash
+docker run -d --name ags-mcp-server --restart unless-stopped \
+  -p 8931:8931 \
+  -e E2B_API_KEY=<e2b-api-key> \
+  -e E2B_DOMAIN=ap-shanghai.tencentags.com \
+  -e AGS_MCP_AUTH_MODE=gateway \
+  -e AGS_MCP_GATEWAY_TRUSTED_PROXIES=<gateway-address-or-cidr> \
+  -e AGS_MCP_DATABASE_URL=postgresql://<user>:<password>@<host>:5432/agsmcp \
+  -e AGS_MCP_HOST=0.0.0.0 \
+  -e AGS_MCP_PORT=8931 \
+  -e AGS_MCP_SANDBOX_TEMPLATE=<sandbox-template> \
+  <registry>/ags-remote-mcp:<tag>
+```
+
+No `AGS_MCP_RESOURCE_URL`, `AGS_MCP_AUDIENCE` or OIDC settings are needed here — the gateway owns
+discovery and token validation. The gateway must inject the identity headers itself.
+
+> Bind the container to a network only the gateway can reach — that network boundary, plus
+> `AGS_MCP_GATEWAY_TRUSTED_PROXIES`, is the whole defence. A gateway on a dynamic address (e.g. a
+> k8s Pod IP) must be covered by a CIDR wide enough to include it.
 
 ## MCP client configuration
 
@@ -200,35 +357,19 @@ Point the client at the server's `/mcp` endpoint and use the **public** client f
 
 ## Docker
 
-Build/pull the image, then run with configuration passed as environment variables. Terminate TLS
-at a reverse proxy (recommended) or mount certs and set `AGS_MCP_TLS_CERT` / `AGS_MCP_TLS_KEY`.
+Build/pull the image, then run with configuration passed as environment variables. Per-mode run
+commands are in the Authentication section above — [oauth2](#run-it-oauth2) and
+[gateway](#run-it-gateway).
 
-```bash
-docker run -d --name ags-mcp-server --restart unless-stopped \
-  -p 8443:8443 \
-  -e E2B_API_KEY=<e2b-api-key> \
-  -e E2B_DOMAIN=ap-shanghai.tencentags.com \
-  -e AGS_MCP_OIDC_ISSUER=https://keycloak.eit217.cn/realms/eit217 \
-  -e AGS_MCP_RESOURCE_URL=https://ags-mcp-server.eit217.cn:8443/mcp \
-  -e AGS_MCP_AUDIENCE=ags-mcp-server \
-  -e AGS_MCP_CLIENT_ID=ags-mcp-server \
-  -e AGS_MCP_CLIENT_SECRET=<keycloak-client-secret> \
-  -e AGS_MCP_DATABASE_URL=postgresql://<user>:<password>@<host>:5432/agsmcp \
-  -e AGS_MCP_HOST=0.0.0.0 \
-  -e AGS_MCP_PORT=8443 \
-  -e AGS_MCP_TLS_CERT=/certs/fullchain.pem \
-  -e AGS_MCP_TLS_KEY=/certs/privkey.pem \
-  -e AGS_MCP_SANDBOX_TEMPLATE=<sandbox-template> \
-  -e AGS_MCP_SANDBOX_TIMEOUT_MS=300000 \
-  -e EXPORT_PLAYWRIGHT_TOOLS=true \
-  -e PLAYWRIGHT_MCP_CAPS=vision,pdf \
-  -v /path/to/certs:/certs:ro \
-  <registry>/ags-remote-mcp:<tag>
-```
+General notes for either mode:
 
-> Do **not** bake secrets into the image; pass them at runtime (`--env-file` / a secret store).
-> When the Keycloak hostname resolves via a slow DNS in the container, pin it:
-> `docker run --add-host keycloak.eit217.cn:<internal-ip> ...`.
+- **Secrets** — do **not** bake them into the image; pass them at runtime (`--env-file` / a secret
+  store).
+- **TLS** — terminate at a reverse proxy (recommended), or mount certs and set `AGS_MCP_TLS_CERT` /
+  `AGS_MCP_TLS_KEY`.
+- **Slow DNS** — when the Keycloak hostname resolves slowly inside the container, pin it:
+  `docker run --add-host keycloak.eit217.cn:<internal-ip> ...` (`oauth2` mode).
+- **Debugging** — add `-e DEBUG=ags:mcp` to log each request's method/URL/peer and headers.
 
 ## Upstream tracking
 

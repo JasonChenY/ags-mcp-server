@@ -40,7 +40,7 @@ function createJwksVerifier(config: AuthConfig): TokenVerifier {
   return async (bearer: string): Promise<AuthContext> => {
     const { payload } = await jwtVerify(bearer, jwks, {
       issuer: config.issuer,
-      audience: config.audience ?? config.resource,
+      audience: config.audience,
       algorithms: ['RS256'],
       clockTolerance: 30,
     });

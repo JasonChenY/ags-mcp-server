@@ -6,13 +6,13 @@
 
 import fs from 'fs';
 
-import { resolveAuthConfig } from './auth/config.js';
+import { resolveAuthConfig, resolveAuthMode, resolveGatewayConfig } from './auth/config.js';
 import { SandboxRegistry } from './sandbox/registry.js';
 import { PostgresSandboxStore } from './sandbox/store.js';
 import { startServer } from './httpServer.js';
 import { OUTPUT_DIR } from './staging.js';
 
-import type { TlsOptions } from './httpServer.js';
+import type { TlsOptions, StartAuth } from './httpServer.js';
 
 function loadTls(): TlsOptions | undefined {
   const certPath = process.env.AGS_MCP_TLS_CERT;
@@ -45,11 +45,16 @@ async function main() {
 
   const capabilities = loadCapabilities();
 
+  const authMode = resolveAuthMode();
+  const auth: StartAuth = authMode === 'gateway'
+    ? { mode: 'gateway', config: resolveGatewayConfig() }
+    : { mode: 'oauth2', config: resolveAuthConfig({}) };
+
   await startServer({
     host,
     port,
     tls: loadTls(),
-    auth: resolveAuthConfig({}),
+    auth,
     registry,
     // outputDir doubles as Playwright's file-access allowed root; we stage uploads under it.
     // capabilities: extra Playwright MCP tool groups to expose, e.g. ['vision', 'pdf', 'devtools'].

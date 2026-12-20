@@ -73,14 +73,12 @@ export async function createTokenIntrospector(config: AuthConfig): Promise<Token
     if (typeof payload.iss === 'string' && payload.iss !== config.issuer)
       throw new Error(`unexpected issuer in introspection response: ${payload.iss}`);
 
-    // Enforce audience when configured.
-    const expectedAudience = config.audience ?? config.resource;
-    if (expectedAudience) {
-      const aud = payload.aud;
-      const audiences = Array.isArray(aud) ? aud as string[] : [aud as string];
-      if (!audiences.includes(expectedAudience))
-        throw new Error(`token audience does not include expected value: ${expectedAudience}`);
-    }
+    // Enforce audience.
+    const expectedAudience = config.audience;
+    const aud = payload.aud;
+    const audiences = Array.isArray(aud) ? aud as string[] : [aud as string];
+    if (!audiences.includes(expectedAudience))
+      throw new Error(`token audience does not include expected value: ${expectedAudience}`);
 
     if (!payload.sub)
       throw new Error('introspection response missing sub');

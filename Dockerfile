@@ -63,18 +63,34 @@ EXPOSE 8931
 #     E2B_API_KEY                   AGS sandbox platform API key
 #     E2B_DOMAIN                    AGS sandbox domain (optional)
 #
-#   Auth — Resource Server (required to enable auth):
+#   Auth (required):
+#     AGS_MCP_AUTH_MODE              oauth2 (default) | gateway
+#
+#   Auth — oauth2 mode: Resource Server (required to enable auth):
 #     AGS_MCP_OIDC_ISSUER           OIDC issuer URL, e.g. https://keycloak.example.com/realms/myrealm
 #     AGS_MCP_RESOURCE_URL          Canonical URL of this resource server
 #
-#   Auth — Confidential Client (optional; enables RFC 7662 token introspection):
+#   Auth — oauth2 mode: Confidential Client (optional; enables RFC 7662 token introspection):
 #     AGS_MCP_CLIENT_ID             Keycloak client_id (must have Client Authentication enabled)
 #     AGS_MCP_CLIENT_SECRET         Matching client secret
 #     Without these two, the server falls back to local JWKS signature verification.
 #
-#   Auth — fine-grained (optional):
-#     AGS_MCP_AUDIENCE              Expected `aud` claim (defaults to AGS_MCP_RESOURCE_URL)
+#   Auth — oauth2 mode: fine-grained:
+#     AGS_MCP_AUDIENCE              REQUIRED: expected `aud` claim (Keycloak audience mapper value,
+#                                   e.g. ags-mcp-server). Not defaulted to AGS_MCP_RESOURCE_URL.
 #     AGS_MCP_ALLOWED_AZP           Comma-separated allowlist of `azp` (client_id) values
+#
+#   Behind a reverse proxy, AGS_MCP_RESOURCE_URL must be the URL the CLIENT uses (public origin
+#   plus any mount path), not the address this server listens on — the MCP SDK rejects metadata
+#   whose `resource` isn't origin-identical to, and a path prefix of, the client-requested URL.
+#   Forwarded headers are ignored. The gateway must also forward
+#   /.well-known/oauth-protected-resource at the public origin.
+#
+#   Auth — gateway mode (upstream gateway validates tokens and asserts identity):
+#     AGS_MCP_GATEWAY_TRUSTED_PROXIES      REQUIRED: comma-separated gateway addresses/CIDRs.
+#                                          Sole trust anchor — do not expose this port beyond it.
+#     AGS_MCP_GATEWAY_USER_ID_HEADER       Identity header (default x-auth-user-id)
+#     AGS_MCP_GATEWAY_USERNAME_HEADER      Display-name header (default x-auth-username)
 #
 #   Persistence (optional):
 #     AGS_MCP_DATABASE_URL          PostgreSQL connection URL for sandbox mapping persistence
